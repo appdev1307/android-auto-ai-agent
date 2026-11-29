@@ -943,3 +943,13 @@ no longer bypasses; gate / resume / indexer unchanged. Not run on a real model o
 Known limits: rules see the diff, not the whole build (no Soong / aidl tool / checkpolicy);
 VHAL-PROPID needs the ID written as a literal or `+` sum; value-field vs property-type of
 existing properties (e.g. FLOAT filled via int32Values) is left to the vhal specialist.
+
+# Update 38 — repo hygiene
+
+- `.gitignore` added (was never on main): `indexes/`, `stores/`, eval outputs, `runs/`
+  (gated runs hold verbatim user input), `.env`, Python caches, `.DS_Store`.
+- `.DS_Store` files removed from the repo (root, `prompts/`, `retrieval/`, `skills/`).
+- `scripts/build_index.sh`: called `retrieval.indexer` with neither `--base` nor `--customer`
+  (indexer exits "Need --base OR --customer") and printed the legacy `indexes/chroma_aaos`
+  path. Now `build_index.sh <root>` → base store, `build_index.sh <root> <customer> [project]`
+  → overlay; extra `--flags` pass through.
