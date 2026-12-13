@@ -958,16 +958,19 @@ existing properties (e.g. FLOAT filled via int32Values) is left to the vhal spec
 
 Update 31 moved the Colab notebook to Ollama; the requirement is vLLM. Model unchanged:
 Qwen2.5-Coder-32B-Instruct (same as `code-codegen-aosp-llm-based`).
-- Step 2: `HF_REPO=Qwen/Qwen2.5-Coder-32B-Instruct-AWQ` (4-bit, ~19 GB — same precision class
-  as the Ollama `qwen2.5-coder:32b` Q4_K_M tag), served as `Qwen/Qwen2.5-Coder-32B-Instruct`
-  (= config `model.name`), `api_base http://127.0.0.1:8000/v1`.
+- Step 2: served as `Qwen/Qwen2.5-Coder-32B-Instruct` (= config `model.name`),
+  `api_base http://127.0.0.1:8000/v1`; checkpoint chosen by GPU memory (below).
 - Step 4 (replaces the Ollama install / start / pull cells): vLLM in an isolated `uv` venv
   (Python 3.12) as in the Gemma notebook that runs cleanly on Colab; `hf download` to local
   `/content/models`; `vllm serve --max-model-len 32768 --gpu-memory-utilization 0.90
   --enable-auto-tool-choice --tool-call-parser hermes`, `VLLM_USE_FLASHINFER_SAMPLER=0`;
   real tool-call smoke test; error body printed instead of a bare HTTP status.
-- GPU guard: < 39 GB (L4 / T4) stops before starting vLLM — 19 GB of weights leave no room for
-  a 32k KV cache (~8 GB per sequence for Qwen2.5-32B in fp16).
+- Checkpoint by GPU memory (`PRECISION='auto'`, override `'int8'` / `'awq'`): A100 80 GB →
+  official `Qwen/Qwen2.5-Coder-32B-Instruct-GPTQ-Int8` (~34 GB, 8-bit ≈ bf16 quality);
+  A100 40 GB → `…-AWQ` (~19 GB). bf16 (~65.5 GB) is not used: at 0.90 utilization of 80 GB
+  it leaves ~5 GB, under the ~8 GB KV one 32k sequence needs. vLLM loads GPTQ 8-bit
+  symmetric (`auto_gptq.py` TYPE_MAP (8, True) → uint8b128). Guard: int8 needs ≥ 75 GB,
+  AWQ ≥ 39 GB; below that the serve cell stops before starting vLLM.
 - Preflight: vLLM up, config = served name, index + AOSP present. Notes and README updated
   (Colab = vLLM, A100; rebuild the index once after Update 37).
 - `scripts/start_vllm.sh` unchanged (same checkpoint, served name and flags).

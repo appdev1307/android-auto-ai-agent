@@ -17,7 +17,7 @@ Not a prompt-only skeleton. Includes:
 - ReAct tool loop (LangGraph) → **committed diagnosis** → **vertical specialists** (≤5) + consensus → finalize
 - Patch grounded on the real file (apply + tree-sitter parse oracle) + AAOS-native UT ideas
 - Forced human-review on VHAL / VSS / AIDL / binder / native / SELinux / power / frameworks layers
-- OpenAI-compatible LLM backend (**vLLM** `Qwen2.5-Coder-32B-Instruct` AWQ, on server and Colab)
+- OpenAI-compatible LLM backend (**vLLM** `Qwen2.5-Coder-32B-Instruct`: GPTQ-Int8 on 80 GB, AWQ on smaller GPUs)
 
 ---
 
@@ -87,9 +87,9 @@ vLLM rejects prompt + `max_tokens` > max-model-len, so the agent shortens old to
 to fit before each call.
 
 **Colab (dev, A100):** use `AAOS_Agent_Colab.ipynb` — it installs vLLM in an isolated `uv`
-venv (Python 3.12), serves `Qwen/Qwen2.5-Coder-32B-Instruct-AWQ` as
-`Qwen/Qwen2.5-Coder-32B-Instruct` on `http://127.0.0.1:8000/v1` with tool calling (`hermes`)
-and a 32k context, and points `data/config.yaml` at it.
+venv (Python 3.12), serves Qwen2.5-Coder-32B-Instruct (A100 80 GB: official GPTQ-Int8;
+40 GB: AWQ) as `Qwen/Qwen2.5-Coder-32B-Instruct` on `http://127.0.0.1:8000/v1` with tool
+calling (`hermes`) and a 32k context, and points `data/config.yaml` at it.
 
 ## 5. Run the agent
 
@@ -297,7 +297,7 @@ Use the notebook `AAOS_Agent_Colab.ipynb`. It:
    (`AOSP_BRANCH`, default `main`; the store is still named `aosp15`),
 3. indexes that subset to `stores_root` on Drive — reused when present, rebuilt with
    `--reset` when missing, built before Update 29 (no `git_shas`), or `SCOPE` changed,
-4. starts **vLLM** (`uv` venv, Qwen2.5-Coder-32B AWQ, `--max-model-len 32768`, tool calling
+4. starts **vLLM** (`uv` venv, Qwen2.5-Coder-32B Int8 on 80 GB / AWQ on 40 GB, `--max-model-len 32768`, tool calling
    `hermes`), checks a real tool call + preflight, and runs the agent (base-only, no
    `--customer` needed). Needs an A100: on ≤ 24 GB the serve cell stops with a message,
 5. optionally mines gold labels (`eval/mine_labels.py`) and runs `eval/run_eval.py`,
