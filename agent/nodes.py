@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, Any, Literal
 
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 from langgraph.prebuilt import ToolNode
 
 from agent.state import AgentState
@@ -112,6 +112,42 @@ if API_BASE:
 
 llm = ChatOpenAI(**_kwargs)
 llm_with_tools = llm.bind_tools(ALL_TOOLS)
+
+# Backend context window (vLLM --max-model-len / MAX_LEN). vLLM REJECTS a request whose
+# prompt + max_tokens exceeds it (HTTP 400) instead of truncating like Ollama did, and
+# the ReAct trail grows with every tool result (read_source returns up to 14k chars).
+CONTEXT_WINDOW = int(MODEL.get("context_window", 32768))
+_CHARS_PER_TOKEN = 3.0   # conservative for code / markdown on BPE tokenizers (Qwen ~3.5-4)
+
+
+def _est_tokens(messages) -> int:
+    n = 0
+    for m in messages:
+        c = m.content if isinstance(m.content, str) else str(m.content)
+        n += len(c) + sum(len(str(tc.get("args", ""))) + 40 for tc in (getattr(m, "tool_calls", None) or []))
+    return int(n / _CHARS_PER_TOKEN) + 8 * len(messages)
+
+
+def _fit_context(messages: list) -> list:
+    """Shrink OLD tool results (oldest first, newest last) until prompt + max_tokens fit
+    CONTEXT_WINDOW. Messages are never dropped, so every ToolMessage keeps its parent
+    AIMessage(tool_calls) — no orphan tool responses. Only the copy sent to the LLM is
+    shortened; state["messages"] (used for evidence / grounding) stays complete."""
+    budget = CONTEXT_WINDOW - int(_kwargs["max_tokens"]) - 512
+    if _est_tokens(messages) <= budget:
+        return messages
+    out = list(messages)
+    tools = [i for i, m in enumerate(out) if isinstance(m, ToolMessage)]
+    for cap in (2000, 800, 300):
+        for i in tools:
+            if _est_tokens(out) <= budget:
+                return out
+            c = out[i].content if isinstance(out[i].content, str) else str(out[i].content)
+            if len(c) > cap:
+                out[i] = ToolMessage(content=c[:cap] + f"\n...[trimmed {len(c) - cap} chars to "
+                                     f"fit the {CONTEXT_WINDOW}-token context]",
+                                     tool_call_id=out[i].tool_call_id, name=out[i].name)
+    return out
 
 # system + fewshot + auto skills (CONTRACT + packs) + operator hints
 SYSTEM = load_text("prompts/system.md") + "\n\n" + load_text("prompts/fewshot_localize.md")
@@ -324,7 +360,7 @@ def agent_reason(state: AgentState) -> Dict[str, Any]:
     # ToolMessage whose parent AIMessage(tool_calls) got cut = an orphan
     # tool response, which the OpenAI-compatible endpoint rejects (400).
     messages = [SystemMessage(content=SYSTEM)] + list(state.get("messages", []))
-    resp = llm_with_tools.invoke(messages)
+    resp = llm_with_tools.invoke(_fit_context(messages))
     iters = int(state.get("iterations", 0)) + 1
     return {"messages": [resp], "status": "reasoning", "iterations": iters}
 
@@ -387,8 +423,8 @@ def commit_diagnosis(state: AgentState) -> Dict[str, Any]:
             "corpus": (evidence["corpus"] + "\n" + extra).strip(),
             "paths": list(dict.fromkeys(list(evidence["paths"]) + spaths)),
         }
-    resp = llm.invoke([SystemMessage(content=SYSTEM)] + msgs
-                      + [HumanMessage(content=_COMMIT_PROMPT)])
+    resp = llm.invoke(_fit_context([SystemMessage(content=SYSTEM)] + msgs
+                                   + [HumanMessage(content=_COMMIT_PROMPT)]))
     raw = resp.content if isinstance(resp.content, str) else str(resp.content)
     dx = commit_diagnosis_record(raw, evidence, guess_layer)
     dx = _flag_hidl_target(dx, state)
@@ -727,7 +763,7 @@ def _grounded_patch_loop(full: str, top: str, bug: str, summary: str,
             HumanMessage(content=f"Bug:\n{bug}\n\nRoot-cause summary:\n{summary}"),
             HumanMessage(content=f"{instr}\n\n```\n{full}{trunc}\n```"),
         ]
-        resp = llm.invoke(msgs)
+        resp = llm.invoke(_fit_context(msgs))
         patch_text = resp.content if isinstance(resp.content, str) else str(resp.content)
         if "@@" not in patch_text:
             return patch_text, "", None  # model decided no change (N/A)
@@ -940,7 +976,7 @@ def finalize(state: AgentState) -> Dict[str, Any]:
         try:
             # generate -> AOSP/UT rules -> regenerate once with the concrete errors
             for attempt in range(2):
-                resp = llm.invoke(ut_msgs)
+                resp = llm.invoke(_fit_context(ut_msgs))
                 ut_text = resp.content if isinstance(resp.content, str) else str(resp.content)
                 ut_rep = check_aosp_ut(ut_text, ut_file, crit) if ut_file else None
                 if not ut_rep or not ut_rep.errors or attempt == 1:

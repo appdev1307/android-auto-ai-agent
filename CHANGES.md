@@ -953,3 +953,38 @@ existing properties (e.g. FLOAT filled via int32Values) is left to the vhal spec
   (indexer exits "Need --base OR --customer") and printed the legacy `indexes/chroma_aaos`
   path. Now `build_index.sh <root>` → base store, `build_index.sh <root> <customer> [project]`
   → overlay; extra `--flags` pass through.
+
+# Update 39 — Colab notebook back on vLLM
+
+Update 31 moved the Colab notebook to Ollama; the requirement is vLLM. Model unchanged:
+Qwen2.5-Coder-32B-Instruct (same as `code-codegen-aosp-llm-based`).
+- Step 2: `HF_REPO=Qwen/Qwen2.5-Coder-32B-Instruct-AWQ` (4-bit, ~19 GB — same precision class
+  as the Ollama `qwen2.5-coder:32b` Q4_K_M tag), served as `Qwen/Qwen2.5-Coder-32B-Instruct`
+  (= config `model.name`), `api_base http://127.0.0.1:8000/v1`.
+- Step 4 (replaces the Ollama install / start / pull cells): vLLM in an isolated `uv` venv
+  (Python 3.12) as in the Gemma notebook that runs cleanly on Colab; `hf download` to local
+  `/content/models`; `vllm serve --max-model-len 32768 --gpu-memory-utilization 0.90
+  --enable-auto-tool-choice --tool-call-parser hermes`, `VLLM_USE_FLASHINFER_SAMPLER=0`;
+  real tool-call smoke test; error body printed instead of a bare HTTP status.
+- GPU guard: < 39 GB (L4 / T4) stops before starting vLLM — 19 GB of weights leave no room for
+  a 32k KV cache (~8 GB per sequence for Qwen2.5-32B in fp16).
+- Preflight: vLLM up, config = served name, index + AOSP present. Notes and README updated
+  (Colab = vLLM, A100; rebuild the index once after Update 37).
+- `scripts/start_vllm.sh` unchanged (same checkpoint, served name and flags).
+
+Found while checking the notebook against vLLM (source `vllm-project/vllm` main, 2026-12-13):
+- **Context overflow → HTTP 400 on vLLM.** vLLM rejects a request when prompt + `max_tokens`
+  exceeds `--max-model-len` (`vllm/renderers/params.py`: "This model's maximum context length
+  is …"); Ollama silently truncated instead. The system prompt alone is ~38.7k chars
+  (~11–13k tokens) and the ReAct trail keeps every tool result (`read_source` up to 14k
+  chars): 6 reads ≈ 41k est. tokens vs a 24k input budget (32768 − 8192 − 512).
+  `agent/nodes.py _fit_context`: before each LLM call, shortens OLD tool results (oldest
+  first, 2000 → 800 → 300 chars, newest kept) until it fits; never drops a message, so every
+  ToolMessage keeps its AIMessage(tool_calls) parent. Only the copy sent to the LLM is cut —
+  `state["messages"]` (evidence / grounding) stays complete. Applied to ReAct, commit,
+  patch and UT calls. New `model.context_window: 32768` in `data/config.yaml` (= vLLM
+  `--max-model-len` / `MAX_LEN`).
+- Verified in vLLM source: `--served-model-name`, `--max-model-len`, `--gpu-memory-utilization`
+  (`engine/arg_utils.py`), `--enable-auto-tool-choice` (`entrypoints/common/cli_args.py`),
+  `hermes` → `Hermes2ProToolParser`, also used for Qwen2.5 JSON tool calls
+  (`tool_parsers/__init__.py`), `VLLM_USE_FLASHINFER_SAMPLER` (`envs.py`).

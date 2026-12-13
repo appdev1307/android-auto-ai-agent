@@ -3,6 +3,7 @@ model:
   # OPENAI_API_BASE (env) overrides this — switch backend without editing config
   api_base: "http://127.0.0.1:8000/v1"
   temperature: 0.1
+  context_window: 32768   # = vLLM --max-model-len / MAX_LEN; agent trims old tool results to fit
   max_tokens: 8192   # raised from 4096: thesis found a single generation needed ~4302; avoids mid-patch truncation
   # The prompt alone (system + fewshot + skills) is ~10k tokens, so the backend
   # context must be >= ~10k + max_tokens (scripts/start_vllm.sh: MAX_LEN=32768).

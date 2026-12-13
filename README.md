@@ -17,7 +17,7 @@ Not a prompt-only skeleton. Includes:
 - ReAct tool loop (LangGraph) → **committed diagnosis** → **vertical specialists** (≤5) + consensus → finalize
 - Patch grounded on the real file (apply + tree-sitter parse oracle) + AAOS-native UT ideas
 - Forced human-review on VHAL / VSS / AIDL / binder / native / SELinux / power / frameworks layers
-- OpenAI-compatible LLM backend (vLLM on server, **Ollama `qwen2.5-coder:32b` on Colab**)
+- OpenAI-compatible LLM backend (**vLLM** `Qwen2.5-Coder-32B-Instruct` AWQ, on server and Colab)
 
 ---
 
@@ -81,12 +81,15 @@ export OPENAI_API_KEY=dummy
 `OPENAI_API_BASE` (env) overrides `model.api_base` in `data/config.yaml`, so any
 OpenAI-compatible endpoint (vLLM, Ollama, Groq) can be swapped in without editing config;
 `model.name` must be the model id that endpoint serves. The prompt alone is ~10k tokens and
-`max_tokens` is 8192, so the backend context must be well above 8k (vLLM `MAX_LEN=32768`,
-Ollama `OLLAMA_CONTEXT_LENGTH=32768` — the notebook sets it).
+`max_tokens` is 8192, so the backend context must be well above 8k (vLLM `MAX_LEN=32768`;
+the notebook passes `--max-model-len 32768`). Set `model.context_window` to the same value:
+vLLM rejects prompt + `max_tokens` > max-model-len, so the agent shortens old tool results
+to fit before each call.
 
-**Colab (dev):** use `AAOS_Agent_Colab.ipynb` — it starts **Ollama** (OpenAI-compatible on
-`http://127.0.0.1:11434/v1`) to avoid vLLM / torch / flashinfer install issues on Colab
-Python. Point `data/config.yaml` `model.api_base` at that endpoint (the notebook does this).
+**Colab (dev, A100):** use `AAOS_Agent_Colab.ipynb` — it installs vLLM in an isolated `uv`
+venv (Python 3.12), serves `Qwen/Qwen2.5-Coder-32B-Instruct-AWQ` as
+`Qwen/Qwen2.5-Coder-32B-Instruct` on `http://127.0.0.1:8000/v1` with tool calling (`hermes`)
+and a 32k context, and points `data/config.yaml` at it.
 
 ## 5. Run the agent
 
@@ -294,15 +297,15 @@ Use the notebook `AAOS_Agent_Colab.ipynb`. It:
    (`AOSP_BRANCH`, default `main`; the store is still named `aosp15`),
 3. indexes that subset to `stores_root` on Drive — reused when present, rebuilt with
    `--reset` when missing, built before Update 29 (no `git_shas`), or `SCOPE` changed,
-4. starts **Ollama** with a coding model (e.g. `qwen2.5-coder:32b` or a lighter 14B) at
-   `OLLAMA_CONTEXT_LENGTH=32768`, warms it up with a preflight check, and runs the agent
-   (base-only, no `--customer` needed),
+4. starts **vLLM** (`uv` venv, Qwen2.5-Coder-32B AWQ, `--max-model-len 32768`, tool calling
+   `hermes`), checks a real tool call + preflight, and runs the agent (base-only, no
+   `--customer` needed). Needs an A100: on ≤ 24 GB the serve cell stops with a message,
 5. optionally mines gold labels (`eval/mine_labels.py`) and runs `eval/run_eval.py`,
    writing labels/results to Drive.
 
-**Why Ollama on Colab:** vLLM often fails on Colab due to Python/CUDA/torch/flashinfer
-wheel mismatches and long source builds. Ollama ships a prebuilt binary and still exposes
-an OpenAI-compatible API the agent already uses.
+**vLLM on Colab:** installing vLLM into Colab's own Python 3.13 failed (torch.compile /
+flashinfer JIT). The notebook keeps vLLM in its own Python 3.12 `uv` venv and disables the
+FlashInfer sampler (`VLLM_USE_FLASHINFER_SAMPLER=0`) — the recipe that runs vLLM cleanly on Colab.
 
 **Index vs source.** The index (Chroma + BM25) is the durable asset on Drive. The source
 subset is cheap and may be re-cloned per session so ripgrep + `read_source` work. Without
